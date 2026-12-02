@@ -388,11 +388,8 @@ function exportCsv(tid){
 }
 // 教師端只能從網址進入：…/river-mission/#teacher
 async function route(){
- if(location.hash==='#teacher'){
-  let ok=false;try{ok=sessionStorage.getItem('tOK')==='1'}catch(e){}
-  if(ok){try{await loadCfg()}catch(e){app.innerHTML='<div class="empty">連線失敗，請重新整理。</div>';return}teacher('progress')}
-  else{app.innerHTML='';openPw()}
- }else home();
+ if(location.hash==='#teacher')teacher('progress');
+ else home();
 }
 window.addEventListener('hashchange',route);
 route();
