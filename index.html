@@ -162,6 +162,318 @@ async function home(){
  app.innerHTML='<p class="hint">載入中…</p>';
  try{await loadCfg()}catch(e){app.innerHTML='<div class="empty">連線失敗，請檢查網路後重新整理。</div>';return}
  app.innerHTML=`<div class="hero"><div><h2>請找到自己的座號</h2><p>點一下就可以開始填寫。</p></div></div>
+ <div class="groups">${CFG.groups.map(g=>`<button class="gcard" data-g="${esc(g.id)}"><b>${esc(memText(g))}</b></button>`).join('')}</div>`;
+ app.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>student(b.dataset.g));
+}
+
+// ---------- 學生端 ----------
+let cur={g:null,t:null,ans:{}};
+async function student(gid,tid){
+ const g=CFG.groups.find(x=>x.id===gid);if(!g)return home();
+ const open=CFG.tasks.filter(t=>t.open);
+ $('#homeBtn').hidden=false;$('#who').textContent=memText(g);
+ if(!open.length){app.innerHTML='<div class="empty">老師還沒有開放任務，請等老師說明。</div>';$('#savebar').hidden=true;return}
+ app.innerHTML='<p class="hint">載入中…</p>';
+ let doc;try{doc=await store.getAns(gid)}catch(e){app.innerHTML='<div class="empty">連線失敗，請重新整理。</div>';return}
+ const t=open.find(x=>x.id===tid)||open[open.length-1];
+ cur={touched:new Set(),g:gid,t:t.id,ans:structuredClone((doc.tasks||{})[t.id]||{}),upd:(doc.updated||{})[t.id]};
+ render(open,t);
+}
+function render(open,t){
+ const locked=t.locked;
+ app.innerHTML=`<div class="tabs">${open.map(x=>`<button class="tab ${x.id===t.id?'on':''}" data-t="${esc(x.id)}">${esc(x.title)}</button>`).join('')}</div>
+ ${locked?'<div class="notice">老師已經關閉這次任務的修改，現在只能查看。</div>':''}
+ ${t.questions.map((q,i)=>{const a=cur.ans[q.id]||{};const urls=(a.urls&&a.urls.length?a.urls:['']);
+  return `<section class="q" data-q="${esc(q.id)}"><h3><span class="n">${i+1}</span><span>${esc(q.text)}</span></h3>
+  ${q.short?`<input type="text" class="ta" maxlength="60" value="${esc(a.text)}" ${locked?'disabled':''} placeholder="寫下完整的名稱">`:`<textarea class="ta" ${locked?'disabled':''} placeholder="用自己的話寫下你們查到的內容">${esc(a.text)}</textarea>`}
+  ${q.url?`<div class="urls"><label>資料網址（查到這些內容的網頁）</label><div class="ulist">${urls.map(u=>urlRow(u,locked)).join('')}</div>
+   ${locked?'':'<button class="btn sm addU" type="button">＋ 再加一個網址</button>'}<div class="uwarn"></div></div>`:''}
+  </section>`}).join('')}`;
+ app.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{if(dirty&&!confirmLeave())return;student(cur.g,b.dataset.t)});
+ app.querySelectorAll('.q').forEach(sec=>{const qid=sec.dataset.q;
+  sec.querySelector('.ta').addEventListener('input',e=>{(cur.ans[qid]=cur.ans[qid]||{}).text=e.target.value;cur.touched.add(qid);mark()});
+  const add=sec.querySelector('.addU');if(add)add.onclick=()=>{sec.querySelector('.ulist').insertAdjacentHTML('beforeend',urlRow('',false));bindUrls(sec,qid);sec.querySelector('.ulist .urow:last-child input').focus()};
+  bindUrls(sec,qid);
+ });
+ $('#savebar').hidden=locked;dirty=false;updSt();checkUrls();
+}
+const urlRow=(u,locked)=>`<div class="urow"><input type="url" inputmode="url" value="${esc(u)}" placeholder="https://…" ${locked?'disabled':''}>${locked?'':'<button class="btn sm ghost del" type="button" style="color:var(--mut)" aria-label="刪除這個網址">刪除</button>'}</div>`;
+function bindUrls(sec,qid){
+ const sync=()=>{(cur.ans[qid]=cur.ans[qid]||{}).urls=[...sec.querySelectorAll('.urow input')].map(i=>i.value.trim()).filter(Boolean);cur.touched.add(qid);mark();checkUrls()};
+ sec.querySelectorAll('.urow input').forEach(i=>i.oninput=sync);
+ sec.querySelectorAll('.del').forEach(b=>b.onclick=()=>{const rows=sec.querySelectorAll('.urow');if(rows.length>1)b.parentElement.remove();else b.parentElement.querySelector('input').value='';sync()});
+}
+function checkUrls(){app.querySelectorAll('.q').forEach(sec=>{const w=sec.querySelector('.uwarn');if(!w)return;const vals=[...sec.querySelectorAll('.urow input')].map(i=>i.value.trim()).filter(Boolean);
+ w.innerHTML=vals.some(v=>!isUrl(v))?'<p class="bad">有網址格式不對，請貼上完整網址（要有 https://）</p>':(!vals.length?'<p class="hint">記得貼上資料網址喔！</p>':'')})}
+function mark(){dirty=true;updSt()}
+function updSt(){$('#saveSt').innerHTML=dirty?'<span class="bad">還沒儲存</span>':(cur.upd?'上次儲存：'+fmt(cur.upd):'還沒有儲存過')}
+$('#saveBtn').onclick=async()=>{
+ const btn=$('#saveBtn');btn.disabled=true;btn.textContent='儲存中…';
+ const clean={};for(const[k,v]of Object.entries(cur.ans))if(cur.touched.has(k))clean[k]={text:(v.text||'').trim(),urls:(v.urls||[]).filter(Boolean)};
+ try{await store.saveTask(cur.g,cur.t,clean);cur.upd=Date.now();cur.touched.clear();dirty=false;updSt();toast('儲存成功！')}
+ catch(e){toast('儲存失敗，請再按一次');console.error(e)}
+ btn.disabled=false;btn.textContent='儲存';
+};
+
+// ---------- 教師端 ----------
+function openPw(){$('#pwModal').hidden=false;$('#pw').value='';$('#pwErr').hidden=true;$('#pw').focus()}
+$('#pwCancel').onclick=()=>{$('#pwModal').hidden=true;history.replaceState(null,'',location.pathname+location.search);home()};
+$('#pw').addEventListener('keydown',e=>{if(e.key==='Enter')$('#pwOk').click()});
+$('#pwOk').onclick=async()=>{
+ const h=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode($('#pw').value)))].map(b=>b.toString(16).padStart(2,'0')).join('');
+ if(h!==PW_HASH){$('#pwErr').hidden=false;return}
+ $('#pwModal').hidden=true;try{sessionStorage.setItem('tOK','1')}catch(e){}teacher('progress');
+};
+let ALL={};
+async function teacher(view,arg){
+ $('#savebar').hidden=true;$('#homeBtn').hidden=true;$('#who').textContent='教師端';
+ app.innerHTML='<p class="hint">載入中…</p>';
+ try{await loadCfg();ALL=await store.allAns()}catch(e){app.innerHTML='<div class="empty">連線失敗，請重新整理。</div>';return}
+ const nav=`<div class="tabs">${[['progress','進度總覽'],['tasks','任務與題目'],['groups','分組名單']].map(([k,n])=>`<button class="tab ${k===view||(view==='detail'&&k==='progress')?'on':''}" data-v="${k}">${n}</button>`).join('')}<button class="btn sm ghost" id="reload" style="color:var(--tl)">重新整理</button></div>`;
+ if(view==='progress')app.innerHTML=nav+progressView();
+ else if(view==='detail')app.innerHTML=nav+detailView(arg);
+ else if(view==='tasks')app.innerHTML=nav+tasksView();
+ else app.innerHTML=nav+groupsView();
+ app.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>teacher(b.dataset.v));
+ $('#reload').onclick=()=>teacher(view,arg);
+ bindTeacher(view,arg);
+}
+function progressView(){
+ return `<h2 style="margin:0 0 10px">各組進度</h2><p class="hint">點座號可以看那一組的作答內容。</p>
+ <div class="scroll"><table><thead><tr><th>座號</th>${CFG.tasks.map(t=>`<th>${esc(t.title)}${t.open?'':' <span class="chip">未開放</span>'}</th>`).join('')}</tr></thead><tbody>
+ ${CFG.groups.map(g=>{const d=ALL[g.id]||{};return `<tr><td><button class="btn sm" data-d="${esc(g.id)}">${esc(memText(g))}</button></td>${CFG.tasks.map(t=>{const data=(d.tasks||{})[t.id];const miss=t.questions.filter(q=>q.url&&!((data||{})[q.id]?.urls||[]).some(isUrl)&&((data||{})[q.id]?.text||'').trim()).length;
+  return `<td>${CHIP[taskState(t,data)]}${miss?` <span class="chip part">缺網址 ${miss}</span>`:''}<div class="hint">${fmt((d.updated||{})[t.id])}</div></td>`}).join('')}</tr>`}).join('')}
+ </tbody></table></div>
+ <h3 style="margin-top:24px">匯出資料</h3><div class="row">${CFG.tasks.map(t=>`<button class="btn sm or" data-x="${esc(t.id)}">下載「${esc(t.title)}」CSV</button>`).join('')}</div>`;
+}
+function detailView(gid){
+ const g=CFG.groups.find(x=>x.id===gid),d=ALL[gid]||{};
+ return `<h2 style="margin:0 0 4px">${esc(memText(g))}</h2>${CFG.tasks.map(t=>{const data=(d.tasks||{})[t.id]||{};
+  return `<h3>${esc(t.title)} ${CHIP[taskState(t,data)]} <span class="hint">${fmt((d.updated||{})[t.id])}</span></h3>${t.questions.map((q,i)=>{const a=data[q.id]||{};
+   return `<div class="ans"><h4>${i+1}. ${esc(q.text)}</h4><p>${a.text?esc(a.text):'<span class="hint">（未填）</span>'}</p>${q.url?`<div style="margin-top:6px">${(a.urls||[]).length?(a.urls||[]).map(u=>isUrl(u)?`<div><a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a></div>`:`<div class="bad">${esc(u)}（格式不對）</div>`).join(''):'<span class="bad">沒有附資料網址</span>'}</div>`:''}</div>`}).join('')}`}).join('')}`;
+}
+function tasksView(){
+ return `<h2 style="margin:0 0 6px">任務與題目</h2><p class="hint">「開放」後學生才看得到；「鎖定」後學生只能看、不能修改。修改題目後記得按「儲存設定」。</p>
+ <div id="eds">${CFG.tasks.map((t,ti)=>`<div class="ed" data-ti="${ti}">
+  <div class="row"><input type="text" class="tt" value="${esc(t.title)}" style="flex:1">
+   <label class="row"><input type="checkbox" class="op" ${t.open?'checked':''}>開放</label>
+   <label class="row"><input type="checkbox" class="lk" ${t.locked?'checked':''}>鎖定修改</label></div>
+  <div class="qs">${t.questions.map(q=>qEd(q)).join('')}</div>
+  <div class="row"><button class="btn sm addQ">＋ 新增題目</button><button class="btn sm red delT">刪除這次任務</button></div></div>`).join('')}</div>
+ <div class="row"><button class="btn" id="addT">＋ 新增一次任務</button><button class="btn or" id="saveCfg">儲存設定</button></div>`;
+}
+const qEd=q=>`<div class="qe" data-qid="${esc(q.id)}"><textarea rows="2" class="qt">${esc(q.text)}</textarea><label class="row"><input type="checkbox" class="qu" ${q.url?'checked':''}>要附網址</label><button class="btn sm ghost delQ" style="color:var(--warn)">刪除</button></div>`;
+function groupsView(){
+ return `<h2 style="margin:0 0 6px">分組名單</h2><p class="hint">一格是一組，座號或名字用「、」分開，例如：3、恩多。清空一格就會刪掉那一組。</p>
+ <div id="gl">${CFG.groups.map(g=>`<div class="ed row" data-gid="${esc(g.id)}"><input type="text" class="gm" value="${esc(g.members.join('、'))}" style="flex:1"></div>`).join('')}</div>
+ <div class="row"><button class="btn" id="addG">＋ 新增一組</button><button class="btn or" id="saveG">儲存名單</button></div>`;
+}
+const uid=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+function bindTeacher(view,arg){
+ app.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>teacher('detail',b.dataset.d));
+ app.querySelectorAll('[data-x]').forEach(b=>b.onclick=()=>exportCsv(b.dataset.x));
+ if(view==='tasks'){
+  const bindEd=ed=>{ed.querySelector('.addQ').onclick=()=>{ed.querySelector('.qs').insertAdjacentHTML('beforeend',qEd({id:uid('q'),text:'',url:true}));bindQ(ed)};
+   ed.querySelector('.delT').onclick=()=>{if(ed.dataset.confirm){ed.remove()}else{ed.dataset.confirm=1;ed.querySelector('.delT').textContent='再按一次確認刪除'}};bindQ(ed)};
+  const bindQ=ed=>ed.querySelectorAll('.delQ').forEach(b=>b.onclick=()=>b.parentElement.remove());
+  app.querySelectorAll('.ed').forEach(bindEd);
+  $('#addT').onclick=()=>{const n=app.querySelectorAll('.ed').length+1;$('#eds').insertAdjacentHTML('beforeend',`<div class="ed" data-new="${uid('t')}"><div class="row"><input type="text" class="tt" value="第 ${n} 次：" style="flex:1"><label class="row"><input type="checkbox" class="op">開放</label><label class="row"><input type="checkbox" class="lk">鎖定修改</label></div><div class="qs"></div><div class="row"><button class="btn sm addQ">＋ 新增題目</button><button class="btn sm red delT">刪除這次任務</button></div></div>`);bindEd($('#eds').lastElementChild)};
+  $('#saveCfg').onclick=async()=>{
+   const tasks=[...app.querySelectorAll('.ed')].map(ed=>{const old=ed.dataset.ti!=null?CFG.tasks[+ed.dataset.ti]:null;
+    return{id:old?old.id:ed.dataset.new,title:ed.querySelector('.tt').value.trim()||'未命名任務',open:ed.querySelector('.op').checked,locked:ed.querySelector('.lk').checked,
+     questions:[...ed.querySelectorAll('.qe')].map(r=>{const oq=old&&old.questions.find(q=>q.id===r.dataset.qid);return{...(oq||{}),id:r.dataset.qid,text:r.querySelector('.qt').value.trim(),url:r.querySelector('.qu').checked}}).filter(q=>q.text)}});
+   try{await store.setConfig({...CFG,tasks});toast('設定已儲存');teacher('tasks')}catch(e){toast('儲存失敗');console.error(e)}};
+ }
+ if(view==='groups'){
+  $('#addG').onclick=()=>{$('#gl').insertAdjacentHTML('beforeend',`<div class="ed row" data-gid="${uid('g')}"><input type="text" class="gm" value="" style="flex:1" placeholder="座號、座號"></div>`)};
+  $('#saveG').onclick=async()=>{const groups=[...app.querySelectorAll('[data-gid]')].map(r=>({id:r.dataset.gid,name:'',members:r.querySelector('.gm').value.split(/[、,，\s]+/).map(s=>s.trim()).filter(Boolean)})).filter(g=>g.members.length);
+   try{await store.setConfig({...CFG,groups});toast('名單已儲存');teacher('groups')}catch(e){toast('儲存失敗')}};
+ }
+}
+function exportCsv(tid){
+ const t=CFG.tasks.find(x=>x.id===tid);const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+ const head=['座號','最後儲存',...t.questions.flatMap((q,i)=>q.url?[`${i+1}. ${q.text}`,`${i+1}. 資料網址`]:[`${i+1}. ${q.text}`])];
+ const rows=CFG.groups.map(g=>{const d=ALL[g.id]||{},data=(d.tasks||{})[tid]||{};return[memText(g),fmt((d.updated||{})[tid]),...t.questions.flatMap(q=>{const a=data[q.id]||{};return q.url?[a.text||'',(a.urls||[]).join('\n')]:[a.text||'']})]});
+ const csv='﻿'+[head,...rows].map(r=>r.map(cell).join(',')).join('\r\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download=t.title.replace(/[\\/:*?"<>|]/g,'')+'.csv';a.click();
+}
+// 教師端只能從網址進入：…/river-mission/#teacher
+async function route(){
+ if(location.hash==='#teacher'){
+  let ok=false;try{ok=sessionStorage.getItem('tOK')==='1'}catch(e){}
+  if(ok){try{await loadCfg()}catch(e){app.innerHTML='<div class="empty">連線失敗，請重新整理。</div>';return}teacher('progress')}
+  else{app.innerHTML='';openPw()}
+ }else home();
+}
+window.addEventListener('hashchange',route);
+route();
+</script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>河流大使任務站｜廣達游智盃</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700;900&display=swap">
+<style>
+:root{--bg:#eef6f3;--ink:#13302e;--mut:#56706c;--card:#fff;--line:#cfe2dc;--tl:#1f7f8c;--tl2:#e1f2f3;--or:#f08a24;--or2:#fff1e2;--ok:#2e8b57;--warn:#c2453a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+.wrap{max-width:980px;margin:0 auto;padding:0 16px}
+header.top{background:#123b40;color:#fff}
+header.top .wrap{display:flex;align-items:center;gap:12px;min-height:64px;flex-wrap:wrap}
+header.top h1{font-size:22px;margin:0;font-weight:900;flex:1}
+header.top small{display:block;font-size:13px;font-weight:400;opacity:.8}
+.btn{border:0;border-radius:12px;padding:10px 18px;min-height:44px;font-weight:700;background:var(--tl);color:#fff}
+.btn.or{background:var(--or)}.btn.ghost{background:transparent;color:inherit;border:2px solid currentColor}
+.btn.sm{min-height:36px;padding:6px 12px;font-size:15px}.btn.red{background:var(--warn)}
+.btn:disabled{opacity:.45;cursor:default}
+.btn:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #ffd84d;outline-offset:2px}
+main{padding:24px 0 120px}
+.hero{display:flex;gap:20px;align-items:center;margin-bottom:18px}
+.hero h2{font-size:28px;margin:0;line-height:1.2}
+.hero p{margin:4px 0 0;color:var(--mut)}
+.groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px}
+.gcard{background:var(--card);border:2px solid var(--line);border-radius:18px;padding:16px 10px;text-align:center;min-height:110px;display:flex;flex-direction:column;justify-content:center;gap:4px;box-shadow:0 3px 0 var(--line)}
+.gcard:hover{border-color:var(--tl);transform:translateY(-2px)}
+.gcard b{font-size:24px;color:var(--tl)}.gcard span{font-size:18px}
+.tlink{margin-top:28px;text-align:center}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 18px}
+.tab{border:2px solid var(--tl);background:#fff;color:var(--tl);border-radius:999px;padding:6px 16px;font-weight:700;min-height:40px}
+.tab.on{background:var(--tl);color:#fff}
+.q{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:16px}
+.q h3{margin:0 0 10px;font-size:19px;display:flex;gap:10px;align-items:flex-start}
+.q h3 .n{flex:none;width:32px;height:32px;border-radius:50%;background:var(--or);color:#fff;display:grid;place-items:center;font-size:16px}
+.q textarea{width:100%;min-height:110px;border:2px solid var(--line);border-radius:12px;padding:10px 12px;resize:vertical;font-size:17px;background:#fbfefd}
+.q input[type=text],.q input[type=url]{width:100%;border:2px solid var(--line);border-radius:12px;padding:10px 12px;min-height:46px;background:#fbfefd}
+.urls{margin-top:12px;background:var(--tl2);border-radius:12px;padding:10px 12px}
+.urls label{font-weight:700;font-size:15px;color:var(--tl);display:block;margin-bottom:6px}
+.urow{display:flex;gap:8px;margin-bottom:8px}.urow input{flex:1}
+.hint{font-size:14px;color:var(--mut)}
+.bad{color:var(--warn);font-size:14px;font-weight:700}
+.chip{display:inline-block;font-size:13px;font-weight:700;border-radius:999px;padding:2px 10px;background:#e6ece9;color:var(--mut);white-space:nowrap}
+.chip.ok{background:#dff3e6;color:var(--ok)}.chip.part{background:var(--or2);color:#b45f12}.chip.lock{background:#f6dcda;color:var(--warn)}
+.savebar{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:2px solid var(--line);padding:10px 0;z-index:5}
+.savebar .wrap{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.savebar .st{flex:1;font-size:15px;color:var(--mut)}
+.savebar .btn{min-width:160px;font-size:19px;min-height:52px}
+.empty{background:#fff;border:2px dashed var(--line);border-radius:16px;padding:30px;text-align:center;color:var(--mut)}
+.notice{background:#fff8e1;border:1px solid #f0d58a;border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:15px}
+.modal{position:fixed;inset:0;background:rgba(10,30,32,.5);display:grid;place-items:center;z-index:20;padding:16px}
+.modal[hidden]{display:none}
+.mbox{background:#fff;border-radius:18px;padding:22px;width:min(380px,100%)}
+.mbox h3{margin:0 0 10px}.mbox input{width:100%;border:2px solid var(--line);border-radius:12px;padding:10px 12px;min-height:46px;font-size:20px;letter-spacing:4px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--tl)}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:14px;overflow:hidden;font-size:15px}
+th,td{border-bottom:1px solid var(--line);padding:9px 10px;text-align:left;vertical-align:top}
+th{background:#d9ece8}
+.scroll{overflow-x:auto}
+.ans{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.ans h4{margin:0 0 6px;font-size:16px}.ans p{margin:0;white-space:pre-wrap}
+.ans a{color:var(--tl);word-break:break-all}
+.ed{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
+.ed input[type=text],.ed textarea{width:100%;border:2px solid var(--line);border-radius:10px;padding:8px 10px}
+.ed .qe{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;margin:8px 0}
+@media(max-width:600px){.ed .qe{grid-template-columns:1fr}.hero h2{font-size:23px}}
+.toast{position:fixed;left:50%;top:18px;transform:translateX(-50%);background:#123b40;color:#fff;padding:10px 18px;border-radius:12px;z-index:30;font-weight:700}
+.toast[hidden]{display:none}
+.demo{background:#ffd84d;color:#2a2200;text-align:center;font-size:14px;padding:4px}
+</style>
+</head>
+<body>
+<div id="demo" class="demo" hidden>示範模式：尚未連接 Firebase，資料只存在這台裝置</div>
+<header class="top"><div class="wrap">
+ <h1>河流大使任務站<small>第八屆廣達游智盃・501</small></h1>
+ <span id="who"></span>
+ <button class="btn ghost sm" id="homeBtn" hidden>回到選組</button>
+</div></header>
+<main><div class="wrap" id="app"></div></main>
+<div class="savebar" id="savebar" hidden><div class="wrap">
+ <div class="st" id="saveSt"></div>
+ <button class="btn or" id="saveBtn">儲存</button>
+</div></div>
+<div class="modal" id="pwModal" hidden><div class="mbox">
+ <h3>教師端</h3>
+ <input type="password" id="pw" inputmode="numeric" autocomplete="off" placeholder="請輸入密碼">
+ <p class="bad" id="pwErr" hidden>密碼不正確</p>
+ <div class="row" style="margin-top:12px"><button class="btn" id="pwOk">進入</button><button class="btn ghost sm" id="pwCancel" style="color:var(--mut)">取消</button></div>
+</div></div>
+<div class="toast" id="toast" hidden></div>
+
+<script type="module">
+// ======= 1. Firebase 設定（上架時填入）=======
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyC-hcAX8dzsUitGcysLBUFonSi8X8Pjk08",
+  authDomain: "river-mission.firebaseapp.com",
+  projectId: "river-mission",
+  storageBucket: "river-mission.firebasestorage.app",
+  messagingSenderId: "1028552562308",
+  appId: "1:1028552562308:web:e940dde7582836b38954d1"
+};
+// ============================================
+const PW_HASH='1ee854f0b37336aaf779031a68f838165cb0911b485ce26dca30b51f4fe2491b';
+const DEFAULT_CONFIG={
+ groups:[['6','7'],['2','5'],['18','19'],['15','21'],['14','16'],['8','11'],['17','20'],['1','13'],['9','10'],['4','12'],['3','恩多']].map((m,i)=>({id:'g'+(i+1),name:'第'+(i+1)+'組',members:m})),
+ tasks:[{id:'t1',title:'第 1 次：認識我們的河',open:true,locked:false,questions:[
+  {id:'q1',text:'請選擇一條真實的河流、溪流或水圳，作為本次的主題。',url:false,short:true},
+  {id:'q2',text:'它有什麼特色？',url:true},
+  {id:'q3',text:'它有什麼故事？',url:true},
+  {id:'q4',text:'它過去和現在有什麼變化？',url:true},
+  {id:'q5',text:'它有什麼生物？',url:true}]}]};
+
+// ---------- 資料存取 ----------
+let store;
+if(FIREBASE_CONFIG){
+ const {initializeApp}=await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js');
+ const fs=await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js');
+ const db=fs.getFirestore(initializeApp(FIREBASE_CONFIG));
+ store={
+  async getConfig(){const s=await fs.getDoc(fs.doc(db,'site','config'));return s.exists()?s.data():null},
+  async setConfig(c){await fs.setDoc(fs.doc(db,'site','config'),c)},
+  async getAns(g){const s=await fs.getDoc(fs.doc(db,'answers',g));return s.exists()?s.data():{}},
+  async saveTask(g,t,data){await fs.setDoc(fs.doc(db,'answers',g),{tasks:{[t]:data},updated:{[t]:Date.now()}},{merge:true})},
+  async allAns(){const out={};(await fs.getDocs(fs.collection(db,'answers'))).forEach(d=>out[d.id]=d.data());return out}
+ };
+}else{
+ document.getElementById('demo').hidden=false;
+ const L=k=>{try{return JSON.parse(localStorage.getItem('rv_'+k))}catch(e){return null}},S=(k,v)=>{try{localStorage.setItem('rv_'+k,JSON.stringify(v))}catch(e){}};
+ store={
+  async getConfig(){return L('config')},async setConfig(c){S('config',c)},
+  async getAns(g){return (L('ans')||{})[g]||{}},
+  async saveTask(g,t,data){const a=L('ans')||{};a[g]=a[g]||{tasks:{},updated:{}};a[g].tasks[t]={...(a[g].tasks[t]||{}),...data};a[g].updated[t]=Date.now();S('ans',a)},
+  async allAns(){return L('ans')||{}}
+ };
+}
+
+// ---------- 工具 ----------
+const $=s=>document.querySelector(s),app=$('#app');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const isUrl=u=>/^https?:\/\/\S+\.\S+/i.test((u||'').trim());
+const fmt=t=>t?new Date(t).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
+const toast=m=>{const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(toast.h);toast.h=setTimeout(()=>t.hidden=true,2200)};
+const memText=g=>g.members.map(m=>/^\d+$/.test(m)?m+'號':m).join('、');
+function qState(q,a){a=a||{};const has=(a.text||'').trim().length>0,urls=(a.urls||[]).filter(isUrl);if(!has&&!urls.length)return'none';if(has&&(!q.url||urls.length))return'ok';return'part'}
+function taskState(t,data){const s=t.questions.map(q=>qState(q,(data||{})[q.id]));if(s.every(x=>x==='ok'))return'ok';if(s.every(x=>x==='none'))return'none';return'part'}
+const CHIP={ok:'<span class="chip ok">完成</span>',part:'<span class="chip part">填寫中</span>',none:'<span class="chip">未開始</span>'};
+
+let CFG=null,dirty=false;
+async function loadCfg(){CFG=(await store.getConfig())||structuredClone(DEFAULT_CONFIG);return CFG}
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
+$('#homeBtn').onclick=()=>{if(dirty&&!confirmLeave())return;home()};
+function confirmLeave(){if(confirmLeave.w&&Date.now()-confirmLeave.w<4000){dirty=false;return true}confirmLeave.w=Date.now();toast('還有資料沒儲存！再按一次就不儲存直接離開');return false}
+
+// ---------- 首頁：選組 ----------
+async function home(){
+ dirty=false;$('#savebar').hidden=true;$('#homeBtn').hidden=true;$('#who').textContent='';
+ app.innerHTML='<p class="hint">載入中…</p>';
+ try{await loadCfg()}catch(e){app.innerHTML='<div class="empty">連線失敗，請檢查網路後重新整理。</div>';return}
+ app.innerHTML=`<div class="hero"><div><h2>請找到自己的座號</h2><p>點一下就可以開始填寫。</p></div></div>
  <div class="groups">${CFG.groups.map(g=>`<button class="gcard" data-g="${esc(g.id)}"><b>${esc(memText(g))}</b></button>`).join('')}</div>
  <div class="tlink"><button class="btn ghost sm" id="tBtn" style="color:var(--mut)">教師端</button></div>`;
  app.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>student(b.dataset.g));
